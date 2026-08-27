@@ -448,9 +448,9 @@ textarea.fi{min-height:60px;resize:vertical}
 /* ══════════════════════════════════════════════════════════════
    FORGE COP v5 — dashboard core
    ══════════════════════════════════════════════════════════════ */
-var LS='f5_',K_D=LS+'d',K_L=LS+'l',K_V=LS+'v',K_S=LS+'settings',K_HINT=LS+'hint';
+var LS='f5_',K_D=LS+'d',K_L=LS+'l',K_V=LS+'v',K_S=LS+'settings',K_HINT=LS+'hint',K_VSEQ=LS+'vseq';
 var undos=[],redos=[],dirty=false,lastSaveTs=null,autoTimer=null,toastT=null;
-var cView='all',aidC=300,dndSrc=null,kanSrc=null,three=Object.create(null);
+var cView='all',aidC=300,dndSrc=null,kanSrc=null,three=Object.create(null),mgrCtx=null;
 
 /* ── tiny helpers ── */
 function $(id){return document.getElementById(id)}
@@ -603,10 +603,19 @@ function moveItem(path,from,to){
 var MAX_VERSIONS=50,MAX_AUTO=8;
 function ldV(){return ld(K_V,[])}
 function svV(v){return sv(K_V,v)}
-function vNum(){var v=ldV();return v.length?v[0].num:0}
+function vNum(){var v=ldV();return v.length?num(v[0].num,0):0}
+/* A persisted counter, not max-of-list: a deleted snapshot is gone from the list,
+   so deriving the next number from the list alone would reuse its number. */
+function nextVerNum(){
+  var seq=num(ld(K_VSEQ,0),0),m=0;
+  ldV().forEach(function(x){m=Math.max(m,num(x.num,0))});
+  var n=Math.max(seq,m)+1;
+  sv(K_VSEQ,n);
+  return n;
+}
 function uVB(){var e=$('vBdg');if(e)e.textContent='v'+vNum()+'.0'}
 function saveVer(lb,isAuto){
-  var v=ldV(),n=(v.length?v[0].num:0)+1,now=new Date();
+  var v=ldV(),n=nextVerNum(),now=new Date();
   v.unshift({num:n,ts:now.toISOString(),tsL:now.toLocaleString(),auto:!!isAuto,
     label:lb||('v'+n+' — '+now.toLocaleString()),
     data:JSON.parse(JSON.stringify(D)),layout:JSON.parse(JSON.stringify(L))});
@@ -619,7 +628,7 @@ function saveVer(lb,isAuto){
 function restoreVer(i){
   var v=ldV(),x=v[i];if(!x)return;
   if(!confirm('Restore v'+x.num+'.0? Your current state will be kept in the undo history.'))return;
-  pushU();D=JSON.parse(JSON.stringify(x.data));L=JSON.parse(JSON.stringify(x.layout));
+  pushU();D=JSON.parse(JSON.stringify(x.data));L=JSON.parse(JSON.stringify(x.layout));normalizeD();
   sv(K_D,D);sv(K_L,L);rG();uVB();closeModal();markSaved();toast('Restored v'+x.num+'.0');
 }
 function delVer(i){var v=ldV();if(!v[i])return;if(!confirm('Delete version v'+v[i].num+'.0?'))return;v.splice(i,1);svV(v);uVB();openVersions()}
@@ -637,7 +646,7 @@ function importD(e){
       var o=JSON.parse(ev.target.result);
       if(!o||!o._forge||!o.data)throw new Error('bad');
       saveVer('Before import');pushU();
-      D=o.data;if(o.layout)L=o.layout;
+      D=o.data;if(o.layout)L=o.layout;normalizeD();
       if(o.settings){appSettings=Object.assign({},DEFAULT_SETTINGS,o.settings);sv(K_S,appSettings);applyAllSettings()}
       sv(K_D,D);sv(K_L,L);rG();uVB();toast('Imported successfully');
     }catch(err){toast('Import failed — that is not a FORGE export file',1)}
@@ -974,11 +983,15 @@ function editNetworkNode(i){
 function saveNetworkNode(i){
   var n=D.network.nodes[i];if(!n)return;
   var oldId=n.id,newId=gv('en_i').trim()||oldId;
+  /* Validate before mutating: a rejected save used to leave the node half-updated
+     and unpersisted, so D no longer matched the rendered scene. */
+  if(newId!==oldId&&D.network.nodes.some(function(o,j){return j!==i&&o.id===newId})){
+    toast('That id is already used by another node',1);return;
+  }
   pushU();
   n.label=gv('en_l');n.group=gv('en_g');
   n.x=num(gv('en_x'),0);n.y=num(gv('en_y'),0);n.z=num(gv('en_z'),0);
   if(newId!==oldId){
-    if(D.network.nodes.some(function(o,j){return j!==i&&o.id===newId})){toast('That id is already used',1);return}
     n.id=newId;
     D.network.edges.forEach(function(e){if(e.from===oldId)e.from=newId;if(e.to===oldId)e.to=newId});
   }
@@ -1101,21 +1114,30 @@ function openDataManager(it){
     h+='<button class="btn pri" onclick="addWorkstreamGroup()">+ Add workstream</button>';
     openModal('Work Streams',h,'<button class="btn pri" onclick="closeModal()">Done</button>');return;
   }
+  mgrCtx={type:it.type,cfg:it.cfg||null};
   var arr=getArr(d.path)||[];
   var body=arr.length?arr.map(function(x,i){
     return '<div class="mgr-row"><span style="color:var(--tm);font-size:10px;width:18px">'+(i+1)+'</span>'+
       '<span class="mgr-lbl">'+es(d.lbl(x)||'(untitled)')+'</span>'+
-      '<button class="btn sm" onclick="mgrMove(\''+d.path+'\','+i+',-1,\''+it.type+'\')" title="Move up" '+(i===0?'disabled':'')+'>&uarr;</button>'+
-      '<button class="btn sm" onclick="mgrMove(\''+d.path+'\','+i+',1,\''+it.type+'\')" title="Move down" '+(i===arr.length-1?'disabled':'')+'>&darr;</button>'+
-      '<button class="btn sm" onclick="closeModal();descFor({type:\''+it.type+'\',cfg:'+JSON.stringify(it.cfg||null)+'}).edit('+i+')">Edit</button>'+
-      '<button class="btn sm dn" onclick="pushU();getArr(\''+d.path+'\').splice('+i+',1);sD();rG();openDataManager({type:\''+it.type+'\',cfg:'+JSON.stringify(it.cfg||null)+'})">&times;</button></div>';
+      '<button class="btn sm" onclick="mgrMove('+i+',-1)" title="Move up" '+(i===0?'disabled':'')+'>&uarr;</button>'+
+      '<button class="btn sm" onclick="mgrMove('+i+',1)" title="Move down" '+(i===arr.length-1?'disabled':'')+'>&darr;</button>'+
+      '<button class="btn sm" onclick="mgrEdit('+i+')">Edit</button>'+
+      '<button class="btn sm dn" onclick="mgrDel('+i+')">&times;</button></div>';
   }).join(''):'<div class="empty">Nothing here yet.</div>';
-  body+='<div class="add-row"><button class="add-btn" onclick="closeModal();descFor({type:\''+it.type+'\',cfg:'+JSON.stringify(it.cfg||null)+'}).add()">+ Add '+es((d.name||'item').replace(/s$/,''))+'</button></div>';
+  body+='<div class="add-row"><button class="add-btn" onclick="mgrAdd()">+ Add '+es((d.name||'item').replace(/s$/,''))+'</button></div>';
   openModal('Manage '+(d.name||'data')+' ('+arr.length+')',body,
-    '<button class="btn" onclick="exportWidget(\''+it.type+'\',\'csv\','+JSON.stringify(JSON.stringify(it.cfg||null))+')">Export CSV</button>'+
+    '<button class="btn" onclick="mgrExport()">Export CSV</button>'+
     '<button class="btn pri" onclick="closeModal()">Done</button>');
 }
-function mgrMove(path,i,dir,type){if(moveItem(path,i,i+dir)){rG();openDataManager({type:type})}}
+/* The manager keeps its widget context in mgrCtx rather than serialising cfg into
+   onclick attributes, which produced malformed HTML for any widget with a cfg. */
+function mgrDesc(){return mgrCtx?descFor(mgrCtx):null}
+function mgrReopen(){if(mgrCtx)openDataManager(mgrCtx)}
+function mgrEdit(i){var d=mgrDesc();closeModal();if(d&&d.edit)d.edit(i)}
+function mgrAdd(){var d=mgrDesc();closeModal();if(d&&d.add)d.add()}
+function mgrDel(i){var d=mgrDesc();if(!d)return;var a=getArr(d.path);if(!a||!a[i])return;pushU();a.splice(i,1);sD();rG();mgrReopen()}
+function mgrMove(i,dir){var d=mgrDesc();if(!d)return;if(moveItem(d.path,i,i+dir)){rG();mgrReopen()}}
+function mgrExport(){if(mgrCtx)exportWidget(mgrCtx.type,'csv',JSON.stringify(mgrCtx.cfg))}
 
 /* ══════════ PER-WIDGET EXPORT ══════════ */
 function exportWidget(type,fmt,cfgJson){
@@ -1191,7 +1213,12 @@ function scrollSel(){var el=$('cmdRes').querySelector('.cmd-item.sel');if(el&&el
 /* ══════════ KEYBOARD ══════════ */
 document.addEventListener('keydown',function(e){
   var mod=e.metaKey||e.ctrlKey,k=(e.key||'').toLowerCase(),
-      typing=/^(input|textarea|select)$/i.test((e.target&&e.target.tagName)||'');
+      typing=/^(input|textarea|select)$/i.test((e.target&&e.target.tagName)||'')||
+             !!(e.target&&e.target.isContentEditable);
+  /* Escape always works; while typing, the field owns every other key so that
+     Ctrl+Z undoes text rather than reverting the whole dashboard. */
+  if(e.key==='Escape'){closeCmd();closeModal();closeCtx();closeHelp();closeSettings();closeMobile();togPal(false);return}
+  if(typing)return;
   if(mod&&k==='k'){e.preventDefault();openCmd();return}
   if(mod&&k==='z'&&!e.shiftKey){e.preventDefault();doUndo();return}
   if(mod&&(k==='y'||(k==='z'&&e.shiftKey))){e.preventDefault();doRedo();return}
@@ -1199,8 +1226,7 @@ document.addEventListener('keydown',function(e){
   if(mod&&k===','){e.preventDefault();openSettings();return}
   if(mod&&k==='j'){e.preventDefault();toggleTheme();return}
   if(mod&&k==='e'){e.preventDefault();togPal(true);return}
-  if(e.key==='?'&&!typing&&!mod){e.preventDefault();openHelp();return}
-  if(e.key==='Escape'){closeCmd();closeModal();closeCtx();closeHelp();closeSettings();closeMobile();togPal(false)}
+  if(e.key==='?'&&!mod){e.preventDefault();openHelp();return}
 });
 
 /* ══════════ CONTEXT MENU ══════════ */
@@ -1232,14 +1258,21 @@ function openVersions(){
       '<span class="bd ac">v'+x.num+'.0</span>'+(x.auto?'<span class="bd am">auto</span>':'')+
       '<span style="font-weight:600;font-size:11px">'+es(x.label)+'</span></div>'+
       '<div style="display:flex;gap:4px;margin-top:5px;flex-wrap:wrap">'+
-      (i<v.length-1?'<button class="btn sm" onclick="diffV('+i+','+(i+1)+')">Compare to previous</button>':'')+
-      '<button class="btn sm pri" onclick="restoreVer('+i+')">Restore</button>'+
-      '<button class="btn sm dn" onclick="delVer('+i+')">Delete</button></div></div>';
+      (i<v.length-1?'<button class="btn sm" onclick="diffVNum('+x.num+','+v[i+1].num+')">Compare to previous</button>':'')+
+      '<button class="btn sm pri" onclick="restoreVerNum('+x.num+')">Restore</button>'+
+      '<button class="btn sm dn" onclick="delVerNum('+x.num+')">Delete</button></div></div>';
   });
   h+='</div><div id="diffOut" style="margin-top:10px;max-height:220px;overflow-y:auto"></div>';
   openModal('Version history ('+v.length+')',h,
     '<button class="btn gn" onclick="saveVer();openVersions()">+ Save snapshot</button><button class="btn" onclick="closeModal()">Close</button>');
 }
+/* Address snapshots by their number: an auto-save tick while this modal is open
+   unshifts a new entry and would otherwise shift every baked-in index by one. */
+function verIdx(n){var v=ldV(),idx=-1;v.forEach(function(x,i){if(num(x.num,-1)===n)idx=i});return idx}
+function verGone(){toast('That snapshot is no longer in the list',1);openVersions()}
+function restoreVerNum(n){var i=verIdx(n);if(i<0)return verGone();restoreVer(i)}
+function delVerNum(n){var i=verIdx(n);if(i<0)return verGone();delVer(i)}
+function diffVNum(a,b){var ia=verIdx(a),ib=verIdx(b);if(ia<0||ib<0)return verGone();diffV(ia,ib)}
 function diffV(a,b){
   var v=ldV(),da=v[a]&&v[a].data,db=v[b]&&v[b].data,out=$('diffOut');
   if(!da||!db||!out)return;
@@ -1410,19 +1443,31 @@ function rRk(b,it){
   var rk=D.risks;
   if(!rk.length){b.innerHTML=emptyBox('No risks logged.',{js:'addNewRisk()',label:'+ Add a risk'});return}
   if(it.view==='matrix'){
-    var qc=isLight()?[['#b45309','#b91c1c'],['#047857','#6d28d9']]
-                    :[['#f59e0b','#ef4444'],['#10b981','#a78bfa']],
-        A=isLight()?'1a':'14',Bo=isLight()?'44':'22',Tg=isLight()?'22':'33';
-    var cells='';
-    [0,1].forEach(function(r){[0,1].forEach(function(c){
-      var inCell=[];rk.forEach(function(x,gi){
-        if((x.impact==='high'?1:0)===c&&(x.likelihood==='high'?0:1)===r)inCell.push([x,gi])});
-      cells+='<div class="rm-c" style="background:'+qc[r][c]+A+';border:1px solid '+qc[r][c]+Bo+'">'+
-        inCell.map(function(p){return '<span class="rm-t" style="background:'+qc[r][c]+Tg+';color:'+qc[r][c]+'" onclick="editRisk('+p[1]+')" title="'+es(p[0].description||'')+' — click to edit">'+es(p[0].name)+'</span>'}).join('')+'</div>';
-    })});
-    b.innerHTML='<div style="display:grid;grid-template-columns:14px 1fr 1fr;grid-template-rows:1fr 1fr 12px;gap:2px;min-height:120px">'+
-      '<div style="grid-row:1/3;writing-mode:vertical-rl;transform:rotate(180deg);font-size:8px;color:var(--td);display:flex;align-items:center;justify-content:center;letter-spacing:.08em">LIKELIHOOD</div>'+
-      cells+'<div></div><div style="font-size:8px;color:var(--td);text-align:center">LOW IMPACT</div><div style="font-size:8px;color:var(--td);text-align:center">HIGH IMPACT</div></div>'+
+    /* A true 3x3 grid. The old 2x2 tested only for 'high', so a medium/medium
+       risk (the default for a new risk) rendered in the green low/low cell. */
+    var LV=['low','medium','high'],
+        lvl=function(v){var i=LV.indexOf(String(v||'').toLowerCase());return i<0?1:i},
+        SEV=isLight()?['#047857','#4d7c0f','#b45309','#c2410c','#b91c1c']
+                     :['#10b981','#84cc16','#f59e0b','#f97316','#ef4444'],
+        A=isLight()?'1a':'14',Bo=isLight()?'44':'22',Tg=isLight()?'26':'33';
+    var cells='',r,c;
+    for(r=2;r>=0;r--){
+      for(c=0;c<=2;c++){
+        var col=SEV[r+c],inCell=[];
+        (function(rr,cc){rk.forEach(function(x,gi){
+          if(lvl(x.likelihood)===rr&&lvl(x.impact)===cc)inCell.push([x,gi])})})(r,c);
+        cells+='<div class="rm-c" style="background:'+col+A+';border:1px solid '+col+Bo+'" title="'+LV[r]+' likelihood / '+LV[c]+' impact">'+
+          inCell.map(function(p){return '<span class="rm-t" style="background:'+col+Tg+';color:'+col+'" onclick="editRisk('+p[1]+')" title="'+es(p[0].description||'')+' — click to edit">'+es(p[0].name)+'</span>'}).join('')+'</div>';
+      }
+    }
+    b.innerHTML='<div style="display:grid;grid-template-columns:14px repeat(3,1fr);grid-template-rows:repeat(3,minmax(28px,1fr)) 12px;gap:2px;min-height:132px">'+
+      '<div style="grid-column:1;grid-row:1 / span 3;writing-mode:vertical-rl;transform:rotate(180deg);font-size:8px;color:var(--td);display:flex;align-items:center;justify-content:center;letter-spacing:.08em">LIKELIHOOD</div>'+
+      cells+
+      '<div style="grid-column:1"></div>'+
+      '<div style="font-size:8px;color:var(--td);text-align:center">LOW</div>'+
+      '<div style="font-size:8px;color:var(--td);text-align:center">MED</div>'+
+      '<div style="font-size:8px;color:var(--td);text-align:center">HIGH</div></div>'+
+      '<div style="text-align:center;font-size:8px;color:var(--td);margin-top:2px">&mdash; IMPACT &mdash;</div>'+
       addRow('<button class="add-btn" onclick="addNewRisk()">+ Add risk</button>');
   }else{
     b.innerHTML='<table class="dt"><thead><tr><th>Risk</th><th>Impact</th><th>Likelihood</th><th>Category</th></tr></thead><tbody>'+
@@ -1998,8 +2043,9 @@ function sRz(e,it){
   e.preventDefault();e.stopPropagation();
   var g=$('grid').getBoundingClientRect(),el=$(it.id);if(!el)return;
   var r=el.getBoundingClientRect(),ghost=$('rzGhost');
-  pushU();
-  rzS={it:it,sx:e.clientX,sy:e.clientY,sw:it.w,sh:it.h,cw:g.width/12,rh:r.height/Math.max(1,it.h),el:el};
+  /* Snapshot now but only commit it in eRz if the size actually changed, so a bare
+     click on the grip no longer burns an undo slot and marks the doc dirty. */
+  rzS={it:it,sx:e.clientX,sy:e.clientY,sw:it.w,sh:it.h,cw:g.width/12,rh:r.height/Math.max(1,it.h),el:el,before:snap(),changed:false};
   ghost.style.display='block';ghost.style.left=r.left+'px';ghost.style.top=r.top+'px';
   ghost.style.width=r.width+'px';ghost.style.height=r.height+'px';
   document.onmousemove=dRz;document.onmouseup=eRz;
@@ -2011,27 +2057,45 @@ function dRz(e){
       ghost=$('rzGhost');
   ghost.style.width=(nw*rzS.cw-6)+'px';ghost.style.height=(nh*rzS.rh-6)+'px';
   if(nw!==rzS.it.w||nh!==rzS.it.h){
-    rzS.it.w=nw;rzS.it.h=nh;
+    rzS.changed=true;rzS.it.w=nw;rzS.it.h=nh;
     rzS.el.style.gridColumn=rzS.it.col+' / span '+nw;
     rzS.el.style.gridRow=rzS.it.row+' / span '+nh;
   }
 }
 function eRz(){
   $('rzGhost').style.display='none';
-  if(rzS){sL();rB(rzS.it)}
+  if(rzS){
+    if(rzS.changed){undos.push(rzS.before);if(undos.length>40)undos.shift();redos=[];sL()}
+    rB(rzS.it);
+  }
   rzS=null;document.onmousemove=null;document.onmouseup=null;
 }
 
 /* ══════════ BOOT ══════════ */
-function boot(){
-  ['assumptions','facts','rfis','kpis','risks','milestones','progress','vendors','stakeholders','ticker','decisions','actions','raci','workstreams']
+/* Repairs a partial or hand-edited data object. Run on boot AND after any import
+   or restore, since those replace D wholesale and previously bypassed this. */
+function normalizeD(){
+  if(!D||typeof D!=='object')D=JSON.parse(JSON.stringify(DD));
+  ['assumptions','facts','rfis','kpis','risks','milestones','progress','vendors',
+   'stakeholders','ticker','decisions','actions','raci','workstreams']
     .forEach(function(k){if(!Array.isArray(D[k]))D[k]=[]});
-  if(!D.gantt||!Array.isArray(D.gantt.tasks))D.gantt={months:DD.gantt.months.slice(),start:DD.gantt.start,weeks:DD.gantt.weeks,tasks:[]};
-  if(!D.network||!Array.isArray(D.network.nodes))D.network={nodes:[],edges:[]};
+  if(!D.gantt||typeof D.gantt!=='object')D.gantt={};
+  if(!Array.isArray(D.gantt.tasks))D.gantt.tasks=[];
+  if(!Array.isArray(D.gantt.months))D.gantt.months=DD.gantt.months.slice();
+  if(!D.gantt.start)D.gantt.start=DD.gantt.start;
+  if(!num(D.gantt.weeks,0))D.gantt.weeks=DD.gantt.weeks;
+  if(!D.network||typeof D.network!=='object')D.network={};
+  if(!Array.isArray(D.network.nodes))D.network.nodes=[];
   if(!Array.isArray(D.network.edges))D.network.edges=[];
-  if(!D.alert)D.alert={level:'info',message:''};
-  if(!D.countdown)D.countdown={target:'',label:''};
-  if(!D.budget)D.budget={total:0,tranches:[],pods:[]};
+  if(!D.alert||typeof D.alert!=='object')D.alert={level:'info',message:''};
+  if(!D.countdown||typeof D.countdown!=='object')D.countdown={target:'',label:''};
+  if(!D.budget||typeof D.budget!=='object')D.budget={total:0,tranches:[],pods:[]};
+  if(!Array.isArray(D.budget.tranches))D.budget.tranches=[];
+  if(!Array.isArray(D.budget.pods))D.budget.pods=[];
+  D.workstreams.forEach(function(g){if(!Array.isArray(g.items))g.items=[]});
+}
+function boot(){
+  normalizeD();
   if(!Array.isArray(L)||!L.length)L=JSON.parse(JSON.stringify(DL));
 
   applyAllSettings();
